@@ -55,6 +55,10 @@ local function autosave_status()
   return ""
 end
 
+local function review_agent_status()
+  return require("user.revai.agent").is_busy() and "󰚩 review" or ""
+end
+
 require("lualine").setup({
   options = {
     theme = lualine_theme,
@@ -62,6 +66,7 @@ require("lualine").setup({
   },
   sections = {
     lualine_x = {
+      { review_agent_status, color = { fg = nova.purple } },
       { autosave_status, color = { fg = nova.green } },
       { function() return "●" end, color = lsp_status_color },
       "encoding",

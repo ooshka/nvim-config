@@ -9,10 +9,25 @@ local cli = require("user.revai.cli")
 
 local M = {}
 
+-- Requests started from this Neovim whose results have not come back yet.
+local in_flight = 0
+
+local function set_in_flight(delta)
+  in_flight = in_flight + delta
+  local ok, lualine = pcall(require, "lualine")
+  if ok then lualine.refresh() end
+end
+
+function M.is_busy()
+  return in_flight > 0
+end
+
 -- Asks the agent to "reply" to every waiting thread or to "review" the
 -- change, in the background.
 function M.request(root, kind)
+  set_in_flight(1)
   cli.run(root, { "agent", kind }, nil, function(out, err)
+    set_in_flight(-1)
     if not out then return cli.report(err) end
     if out.cancelled then return vim.notify("Review agent: cancelled") end
     if #out.runs == 0 then
