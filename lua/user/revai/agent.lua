@@ -91,6 +91,22 @@ local function simple(args, done)
   end
 end
 
+-- Prompts for the developer's focus for the agent, prefilled with the current
+-- one. An empty answer clears it; cancelling leaves it unchanged.
+function M.set_focus(root)
+  local cur, err = cli.run(root, { "focus" })
+  if not cur then return cli.report(err) end
+  local default = vim.trim((cur.focus or ""):gsub("%s*\n%s*", " "))
+  vim.ui.input({ prompt = "Review agent focus: ", default = default }, function(text)
+    if text == nil then return end
+    text = vim.trim(text)
+    local args = text == "" and { "focus", "--clear" } or { "focus", "--set" }
+    local _, set_err = cli.run(root, args, { stdin = text ~= "" and text .. "\n" or nil })
+    if set_err then return cli.report(set_err) end
+    vim.notify(text == "" and "Review agent: focus cleared" or ("Review agent focus: " .. text))
+  end)
+end
+
 function M.setup()
   local map = vim.keymap.set
   map("n", "<leader>mr", with_root(function(root) M.request(root, "review") end),
@@ -98,6 +114,7 @@ function M.setup()
   map("n", "<leader>ms", with_root(function(root) M.request(root, "reply") end),
     { desc = "Review agent: answer all waiting threads" })
   map("n", "<leader>mq", with_root(M.status), { desc = "Review agent: status" })
+  map("n", "<leader>mF", with_root(M.set_focus), { desc = "Review agent: set focus" })
   vim.api.nvim_create_user_command("ReviewCancel",
     with_root(simple({ "agent", "cancel" }, "Review agent: cancelled")),
     { desc = "Stop the review agent run" })
