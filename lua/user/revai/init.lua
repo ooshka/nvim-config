@@ -603,31 +603,31 @@ end
 
 -- Quickfix -------------------------------------------------------------------
 
--- The review list in quickfix: { root, title, filter }, rebuilt in place when
--- thread states change.
-local qf_source
+local QF_TITLE = "Review: open threads"
 
-local function qf_items(root, filter)
-  return core.qf_items(root, threads(root), filter)
+-- The root whose threads fill the review list in quickfix, rebuilt in place
+-- when thread states change.
+local qf_root
+
+local function qf_items(root)
+  return core.qf_items(root, threads(root))
 end
 
 function M.refresh_qf()
-  if not qf_source then return end
+  if not qf_root then return end
   local cur = vim.fn.getqflist({ title = 0, idx = 0 })
-  if cur.title ~= qf_source.title then return end
-  vim.fn.setqflist({}, "r", { title = cur.title, items = qf_items(qf_source.root, qf_source.filter), idx = cur.idx })
+  if cur.title ~= QF_TITLE then return end
+  vim.fn.setqflist({}, "r", { title = QF_TITLE, items = qf_items(qf_root), idx = cur.idx })
 end
 
-function M.quickfix(name)
-  local f = core.FILTERS[name ~= nil and name ~= "" and name or "all"]
-  if not f then return vim.notify("Unknown review list: " .. name, vim.log.levels.WARN) end
+function M.quickfix()
   local root = git_root(vim.api.nvim_buf_get_name(0))
   if not root then return vim.notify("Not inside a git repository", vim.log.levels.WARN) end
   reload(root)
-  local items = qf_items(root, f.fn)
+  local items = qf_items(root)
   if #items == 0 then return vim.notify("No review threads found", vim.log.levels.WARN) end
-  vim.fn.setqflist({}, " ", { title = f.title, items = items })
-  qf_source = { root = root, title = f.title, filter = f.fn }
+  vim.fn.setqflist({}, " ", { title = QF_TITLE, items = items })
+  qf_root = root
   vim.cmd("copen")
   vim.cmd("wincmd p")
 end
@@ -643,6 +643,23 @@ function M.qf_step(cmd)
   end
   local qf = vim.fn.getqflist({ idx = 0, items = 0 })
   local item = qf.items[qf.idx]
+  local data = item and item.user_data
+  if type(data) == "table" and data.revai_id then
+    preview_threads(data.revai_root, { { id = data.revai_id } })
+  end
+end
+
+-- Jumps to the quickfix item under the cursor, like <CR>, and previews its
+-- thread when it came from a review list.
+function M.qf_enter()
+  close_preview()
+  local idx = vim.fn.line(".")
+  local ok, err = pcall(vim.cmd, idx .. "cc")
+  if not ok then
+    vim.notify((tostring(err):gsub("^.-:E", "E")), vim.log.levels.WARN)
+    return
+  end
+  local item = vim.fn.getqflist({ items = 0 }).items[idx]
   local data = item and item.user_data
   if type(data) == "table" and data.revai_id then
     preview_threads(data.revai_root, { { id = data.revai_id } })
@@ -666,11 +683,17 @@ function M.status()
   local s, err = cli(root, { "status" })
   if not s then return report(err) end
   local c = s.counts
+  local run, spend = s.agent, s.session
+  local f = cli(root, { "focus" })
+  local focus = f and f.focus and vim.trim(f.focus):gsub("%s*\n%s*", " ")
   vim.notify(table.concat({
     "Review " .. s.review,
     string.format("%d open · %d resolved · %d orphaned", c.open, c.resolved, c.orphaned),
     string.format("waiting: %d on agent · %d on you", c.waiting_on_agent, c.waiting_on_dev),
     string.format("sends not posted: %d failed · %d queued", c.failed or 0, c.queued),
+    "agent: " .. (run and string.format("running %s since %s", run.request, run.started_at) or "idle"),
+    "spend: " .. (spend and string.format("$%.2f over %d runs", spend.cost, spend.runs) or "none yet"),
+    "focus: " .. (focus or "none"),
   }, "\n"))
 end
 
@@ -784,7 +807,7 @@ function M.reset()
   for _, r in pairs(repos) do
     for _, w in ipairs(r.watchers or {}) do w:close() end
   end
-  repos, qf_source, drafts = {}, nil, nil
+  repos, qf_root, drafts = {}, nil, nil
 end
 
 -- Setup ----------------------------------------------------------------------
@@ -793,32 +816,23 @@ function M.setup()
   local map = vim.keymap.set
   map("n", "<leader>mc", M.new_thread, { desc = "Review: start thread" })
   map("n", "<leader>mo", M.open_thread, { desc = "Review: open thread" })
+  map("n", "<leader>mk", M.preview, { desc = "Review: preview thread" })
   map("x", "<leader>mc", M.thread_range, { desc = "Review: start thread on selection" })
   map("n", "<leader>md", M.resolve, { desc = "Review: resolve thread" })
   map("n", "<leader>mu", M.reopen, { desc = "Review: reopen resolved thread" })
-  map("n", "<leader>mk", M.preview, { desc = "Review: preview thread" })
-  map("n", "<leader>ml", function() M.quickfix("all") end, { desc = "Review: open threads to quickfix" })
-  map("n", "<leader>ma", function() M.quickfix("agent") end, { desc = "Review: agent threads to quickfix" })
-  map("n", "<leader>mw", function() M.quickfix("waiting") end, { desc = "Review: threads waiting on you" })
+  map("n", "<leader>ml", M.quickfix, { desc = "Review: open threads to quickfix" })
   map("n", "<leader>mi", M.status, { desc = "Review: status" })
-  map("n", "<leader>mf", M.sync, { desc = "Review: re-place threads (sync)" })
+  map("n", "<leader>ms", M.sync, { desc = "Review: re-place threads (sync)" })
   map("n", "<leader>mp", M.post, { desc = "Review: post queued sends to the PR" })
   map("n", "<leader>mX", M.clear, { desc = "Review: delete the whole review" })
-  vim.api.nvim_create_user_command("ReviewPost", M.post, { desc = "Post queued review sends to the PR" })
   vim.api.nvim_create_user_command("ReviewClear", M.clear,
     { desc = "Delete the review: threads, unposted sends, the agent's brief and discussion" })
-  vim.api.nvim_create_user_command("ReviewSync", M.sync, { desc = "Re-place review threads where their code is now" })
   agent.setup()
   map("n", "]q", function() M.qf_step("cnext") end, { desc = "Next quickfix item" })
   map("n", "[q", function() M.qf_step("cprevious") end, { desc = "Previous quickfix item" })
   map("n", "]r", function() M.jump(1) end, { desc = "Next review thread" })
   map("n", "[r", function() M.jump(-1) end, { desc = "Previous review thread" })
 
-  vim.api.nvim_create_user_command("ReviewList", function(opts) M.quickfix(opts.args) end, {
-    nargs = "?",
-    complete = function() return vim.tbl_keys(core.FILTERS) end,
-    desc = "Load review threads into quickfix (all, agent, remote, waiting, unposted)",
-  })
 
   local group = vim.api.nvim_create_augroup("revai", { clear = true })
   vim.api.nvim_create_autocmd({ "BufReadPost", "BufEnter" }, {
@@ -830,6 +844,9 @@ function M.setup()
     pattern = "qf",
     callback = function(args)
       map("n", "<leader>mo", M.qf_open, { buffer = args.buf, desc = "Review: open thread" })
+      if vim.fn.getwininfo(vim.fn.win_getid())[1].loclist == 0 then
+        map("n", "<CR>", M.qf_enter, { buffer = args.buf, desc = "Go to item and preview its review thread" })
+      end
     end,
   })
 end

@@ -107,11 +107,15 @@ end
 
 local STATE_MARK = { failed = "\u{f071} ", pending = "\u{f252} ", unread = "\u{f444} ", queued = "\u{f1d8} ", waiting = "\u{f059} " }
 
--- Quickfix items for the unresolved summaries matching `filter`, sorted by
--- location.
-function M.qf_items(root, summaries, filter)
-  local list = vim.tbl_filter(function(t) return t.status ~= "resolved" and filter(t) end, summaries)
+local STATE_RANK = { failed = 1, pending = 2, unread = 3, queued = 4, waiting = 5 }
+
+-- Quickfix items for the unresolved summaries: threads with a state first, in
+-- `M.state` priority order, then by location.
+function M.qf_items(root, summaries)
+  local list = vim.tbl_filter(function(t) return t.status ~= "resolved" end, summaries)
   table.sort(list, function(a, b)
+    local ra, rb = STATE_RANK[M.state(a)] or 6, STATE_RANK[M.state(b)] or 6
+    if ra ~= rb then return ra < rb end
     local pa, pb = a.anchor and a.anchor.path or "", b.anchor and b.anchor.path or ""
     if pa ~= pb then return pa < pb end
     return (a.anchor and a.anchor.start or 0) < (b.anchor and b.anchor.start or 0)
@@ -133,13 +137,5 @@ function M.qf_items(root, summaries, filter)
   end
   return items
 end
-
-M.FILTERS = {
-  all = { title = "Review: open threads", fn = function() return true end },
-  agent = { title = "Review: agent threads", fn = function(t) return t.origin == "agent" end },
-  remote = { title = "Review: remote threads", fn = function(t) return t.origin == "remote" end },
-  waiting = { title = "Review: waiting on you", fn = function(t) return t.waiting_on == "dev" end },
-  unposted = { title = "Review: sends not posted", fn = function(t) return (t.failed or 0) + (t.queued or 0) > 0 end },
-}
 
 return M

@@ -145,24 +145,15 @@ describe("qf_items", function()
     summary({ id = "g", anchor = false, first_line = "general" }),
   }
 
-  it("sorts unresolved threads by location and tags them", function()
-    local items = core.qf_items("/repo", list, core.FILTERS.all.fn)
-    assert.same({ "g", "a", "b", "o", "z" }, vim.tbl_map(function(i) return i.user_data.revai_id end, items))
+  it("sorts unresolved threads by state, then location, and tags them", function()
+    local items = core.qf_items("/repo", list)
+    assert.same({ "b", "g", "a", "o", "z" }, vim.tbl_map(function(i) return i.user_data.revai_id end, items))
+    assert.equals("/repo/a.lua", items[1].filename)
+    assert.equals(9, items[1].lnum)
+    assert.equals("\u{f444} [agent] hello", items[1].text)
+    assert.equals("  [dev] general", items[2].text)
+    assert.is_nil(items[2].filename)
+    assert.equals("  [dev orphaned] lost", items[3].text)
     assert.equals("  [remote outdated] stale", items[4].text)
-    assert.equals("  [dev] general", items[1].text)
-    assert.is_nil(items[1].filename)
-    assert.equals("  [dev orphaned] lost", items[2].text)
-    assert.equals("/repo/a.lua", items[3].filename)
-    assert.equals(9, items[3].lnum)
-    assert.equals("\u{f444} [agent] hello", items[3].text)
-  end)
-
-  it("applies the named filters", function()
-    local items = core.qf_items("/repo", list, core.FILTERS.agent.fn)
-    assert.same({ "b" }, vim.tbl_map(function(i) return i.user_data.revai_id end, items))
-    local unposted = core.qf_items("/repo",
-      { summary({ queued = 2 }), summary({ id = "f", failed = 1 }), summary({ id = "x" }) },
-      core.FILTERS.unposted.fn)
-    assert.equals(2, #unposted)
   end)
 end)

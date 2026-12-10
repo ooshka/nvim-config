@@ -66,23 +66,6 @@ local function with_root(fn)
   end
 end
 
-function M.status(root)
-  local s, err = cli.run(root, { "status" })
-  if not s then return cli.report(err) end
-  local lines = {}
-  local run = s.agent
-  if run then
-    table.insert(lines, string.format("running: %s since %s", run.request, run.started_at))
-  else
-    table.insert(lines, "idle")
-  end
-  local spend = s.session
-  table.insert(lines, spend
-    and string.format("spend: $%.2f over %d runs", spend.cost, spend.runs)
-    or "spend: none yet")
-  vim.notify("Review agent\n" .. table.concat(lines, "\n"))
-end
-
 local function simple(args, done)
   return function(root)
     local _, err = cli.run(root, args)
@@ -111,10 +94,9 @@ function M.setup()
   local map = vim.keymap.set
   map("n", "<leader>mr", with_root(function(root) M.request(root, "review") end),
     { desc = "Review agent: review the change" })
-  map("n", "<leader>ms", with_root(function(root) M.request(root, "reply") end),
+  map("n", "<leader>ma", with_root(function(root) M.request(root, "reply") end),
     { desc = "Review agent: answer all waiting threads" })
-  map("n", "<leader>mq", with_root(M.status), { desc = "Review agent: status" })
-  map("n", "<leader>mF", with_root(M.set_focus), { desc = "Review agent: set focus" })
+  map("n", "<leader>mf", with_root(M.set_focus), { desc = "Review agent: set focus" })
   vim.api.nvim_create_user_command("ReviewCancel",
     with_root(simple({ "agent", "cancel" }, "Review agent: cancelled")),
     { desc = "Stop the review agent run" })
