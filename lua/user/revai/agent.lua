@@ -37,6 +37,9 @@ function M.request(root, kind)
       local summary = vim.trim(run.result or "")
       local text = string.format("Review agent (%s, $%.2f · review $%.2f): %s", run.request,
         run.cost, run.total_cost, summary ~= "" and summary or "done")
+      if run.opened and #run.opened > 0 then
+        text = text .. string.format("\nopened %d thread%s", #run.opened, #run.opened == 1 and "" or "s")
+      end
       local level
       if run.unanswered and #run.unanswered > 0 then
         text = text .. "\nunanswered: " .. table.concat(run.unanswered, " ")

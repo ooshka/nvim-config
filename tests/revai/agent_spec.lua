@@ -72,6 +72,7 @@ describe("review agent", function()
     revai.drafts_file = tmp .. "/drafts.json"
     vim.env.FAKE_LOG = log
     vim.env.FAKE_SLEEP = nil
+    vim.env.FAKE_SPLIT = nil
 
     local fake = tmp .. "/claude"
     vim.fn.writefile({
@@ -80,10 +81,14 @@ describe("review agent", function()
       'if [ -n "$FAKE_SLEEP" ]; then sleep "$FAKE_SLEEP"; fi',
       'echo run >> "$FAKE_LOG"',
       'replies=""',
+      'splits=""',
       "for id in $ids; do",
+      'if [ -n "$FAKE_SPLIT" ]; then',
+      [[  splits="$splits${splits:+,}{\"from\":\"$id\",\"path\":\"a.txt\",\"lines\":\"$FAKE_SPLIT\",\"body\":\"piece\"}"]],
+      "fi",
       [[  replies="$replies${replies:+,}{\"thread\":\"$id\",\"body\":\"agent answer\"}"]],
       "done",
-      [[printf '{"session_id":"s1","total_cost_usd":0.1,"is_error":false,"result":"","structured_output":{"summary":"answered","replies":[%s],"discussion":null}}' "$replies"]],
+      [[printf '{"session_id":"s1","total_cost_usd":0.1,"is_error":false,"result":"","structured_output":{"summary":"answered","new_threads":[%s],"replies":[%s],"discussion":null}}' "$splits" "$replies"]],
     }, fake)
     vim.fn.setfperm(fake, "rwxr-xr-x")
     vim.env.REVAI_CLAUDE = fake
@@ -128,6 +133,14 @@ describe("review agent", function()
       assert.same({ "dev", "agent" }, { full.messages[1].author, full.messages[2].author })
     end
     assert.is_true(vim.wait(3000, function() return sign(3) == "RevaiUnreadSign" end, 20))
+  end)
+
+  it_cli("shows threads split out of another one", function()
+    vim.env.FAKE_SPLIT = "9"
+    comment(3, "Split this")
+    agent.request(repo, "reply")
+    assert.matches("opened 1 thread", note("Review agent (reply"), 1, true)
+    assert.is_true(vim.wait(3000, function() return sign(9) == "RevaiUnreadSign" end, 20))
   end)
 
   it_cli("does not run on its own when the developer comments", function()

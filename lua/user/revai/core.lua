@@ -88,6 +88,7 @@ function M.render(full, summary, offset)
     if group then table.insert(marks, { #lines - 1, group }) end
   end
   add(string.format("%s · %s · %s", M.where(full), full.origin, status_text(summary, full)), "RevaiTitle")
+  if full.from then add("split from " .. full.from) end
   for _, m in ipairs(full.messages) do
     local public = vim.startswith(m.author, "remote:")
     local group = public and "RevaiPublicHeader" or "RevaiPrivateHeader"

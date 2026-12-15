@@ -132,6 +132,11 @@ describe("render", function()
     local lines = core.render(full, nil, 0)
     assert.equals("a.lua:3 · dev · open", lines[1])
   end)
+
+  it("names the thread it was split from", function()
+    local lines = core.render(vim.tbl_extend("force", full, { from = "t0" }), nil, 0)
+    assert.equals("split from t0", lines[2])
+  end)
 end)
 
 describe("qf_items", function()
