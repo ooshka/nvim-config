@@ -163,6 +163,71 @@ describe("revai client", function()
     end)
   end)
 
+  describe("queueing the last message", function()
+    local function kinds(id)
+      return vim.tbl_map(function(m) return m.kind end, cli({ "show", id }).messages)
+    end
+
+    it_cli("queues from the preview once, leaving it open", function()
+      local id = cli({ "new", "--as", "agent", "--path", "a.txt", "--lines", "5" }, "Polished.").id
+      vim.cmd("edit")
+      vim.api.nvim_win_set_cursor(0, { 5, 0 })
+      revai.preview()
+      revai.queue()
+      local last = cli({ "show", id }).messages[2]
+      assert.same({ "send", "Polished.", "queued" }, { last.kind, last.body, last.send.state })
+      assert.same({ [5] = "RevaiQueuedSign" }, signs())
+      assert.equals(2, #vim.api.nvim_list_wins())
+      revai.queue()
+      assert.matches("already queued", notes[#notes].msg, 1, true)
+      assert.same({ "comment", "send" }, kinds(id))
+    end)
+
+    it_cli("queues from the thread window and closes it, keeping the draft", function()
+      local id = cli({ "new", "--as", "agent", "--path", "a.txt", "--lines", "5" }, "Polished.").id
+      compose(5, "half a thought")
+      revai.queue()
+      assert.is_nil(revai.current_view())
+      assert.same({ "comment", "send" }, kinds(id))
+      vim.api.nvim_set_current_win(file_win)
+      revai.open_thread()
+      vim.cmd("stopinsert")
+      assert.same({ "half a thought" }, vim.api.nvim_buf_get_lines(0, 0, -1, false))
+    end)
+
+    it_cli("steps on to the next thread after queueing from the list", function()
+      local a = cli({ "new", "--as", "agent", "--path", "a.txt", "--lines", "2" }, "one").id
+      local b = cli({ "new", "--as", "agent", "--path", "a.txt", "--lines", "8" }, "two").id
+      vim.cmd("edit")
+      revai.quickfix("dev")
+      for _ = 1, 2 do
+        revai.qf_step("cnext")
+        revai.queue()
+      end
+      assert.same({ "comment", "send" }, kinds(a))
+      assert.same({ "comment", "send" }, kinds(b))
+    end)
+
+    it_cli("does not queue a message that is not on show yet", function()
+      local id = cli({ "new", "--as", "agent", "--path", "a.txt", "--lines", "5" }, "seen").id
+      vim.cmd("edit")
+      vim.api.nvim_win_set_cursor(0, { 5, 0 })
+      revai.preview()
+      cli({ "reply", id, "--as", "agent" }, "unseen")
+      revai.queue()
+      assert.matches("read it first", notes[#notes].msg, 1, true)
+      assert.same({ "comment", "comment" }, kinds(id))
+    end)
+
+    it_cli("queues nothing without a thread on show", function()
+      local id = cli({ "new", "--as", "agent", "--path", "a.txt", "--lines", "5" }, "finding").id
+      vim.cmd("edit")
+      vim.api.nvim_win_set_cursor(0, { 5, 0 })
+      revai.queue()
+      assert.same({ "comment" }, kinds(id))
+    end)
+  end)
+
   describe("live updates", function()
     it_cli("marks a thread unread when the agent replies, and read once opened", function()
       local id = cli({ "new", "--path", "a.txt", "--lines", "4" }, "q").id

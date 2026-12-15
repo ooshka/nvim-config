@@ -10,7 +10,7 @@
 -- kept as a draft, restored when the thread reopens, and stored on disk so it
 -- survives a restart. A message of `!` or `! <text>`
 -- is a send, queued until `revai post` publishes the review's sends together
--- (`M.post`).
+-- (`M.post`). `M.queue` sends `!` for the thread on show.
 --
 -- The thread list is cached per repository and reloaded when the review's
 -- threads directory changes, so replies written by the agent appear without
@@ -198,9 +198,13 @@ end
 
 -- Timeline rendering ---------------------------------------------------------
 
+-- The id of the last message rendered for each thread, by thread id.
+local shown = {}
+
 local function render_thread(root, id)
   local full, err = cli(root, { "show", id })
   if not full then return nil, err end
+  shown[id] = full.messages[#full.messages].id
   return core.render(full, repo(root).by_id[id], utc_offset)
 end
 
@@ -509,7 +513,7 @@ local function open_thread(root, id, target)
   local c_win = vim.api.nvim_open_win(c_buf, true, {
     relative = "editor", width = width, height = c_height, row = row + tl_height + 2, col = col,
     style = "minimal", border = "rounded", title = " reply ", title_pos = "center",
-    footer = " :w send · q close, keeping the draft · ! queues for the PR ", footer_pos = "center",
+    footer = " :w send · q close, keeping the draft · ! or <leader>my queues for the PR ", footer_pos = "center",
   })
   vim.wo[c_win].wrap = true
   vim.wo[c_win].linebreak = true
@@ -858,6 +862,54 @@ function M.sync()
   refresh_views(root)
 end
 
+-- Queues the last message of thread `id` for the PR, as a reply of `!` does.
+-- Only a message already shown is queued, so a reply that has just arrived is
+-- never sent unread. Returns whether it was queued.
+local function queue_last(root, id)
+  local full, err = cli(root, { "show", id })
+  if not full then
+    report(err)
+    return false
+  end
+  local last = full.messages[#full.messages]
+  local refusal
+  if last.kind == "send" then
+    refusal = "the last message is already " .. last.send.state
+  elseif vim.startswith(last.author, "remote:") then
+    refusal = "the last message is already on the PR"
+  elseif last.id ~= shown[id] then
+    refusal = "a new message has arrived; read it first"
+  end
+  if refusal then
+    vim.notify("Not queued: " .. refusal, vim.log.levels.WARN)
+    return false
+  end
+  local message, rerr = cli(root, { "reply", id, "--as", "dev" }, { stdin = "!" })
+  if not message then
+    report(rerr)
+    return false
+  end
+  reload(root)
+  refresh_views(root)
+  vim.notify("Queued for the PR")
+  return true
+end
+
+-- Queues the last message of the thread on show. The thread window closes,
+-- keeping any draft; the preview stays, showing the new state.
+function M.queue()
+  if view then
+    if not view.id then return vim.notify("Not queued: the thread has no messages yet", vim.log.levels.WARN) end
+    if queue_last(view.root, view.id) then close_view() end
+    return
+  end
+  if not (preview.win and vim.api.nvim_win_is_valid(preview.win)) then
+    return vim.notify("Open or preview a review thread to queue its last message")
+  end
+  local root = preview.root
+  pick(root, summaries_of(root, preview.ids), "Queue the last message of", function(t) queue_last(root, t.id) end)
+end
+
 -- Publishes the review's queued and failed sends to the PR (`revai post`)
 -- after confirming what will be posted.
 function M.post()
@@ -919,6 +971,7 @@ function M.setup()
   map("n", "<leader>mc", M.new_thread, { desc = "Review: start thread" })
   map("n", "<leader>mo", M.open_thread, { desc = "Review: open thread" })
   map("n", "<leader>mk", M.preview, { desc = "Review: preview thread" })
+  map("n", "<leader>my", M.queue, { desc = "Review: queue the shown thread's last message for the PR" })
   map("x", "<leader>mc", M.thread_range, { desc = "Review: start thread on selection" })
   map("n", "<leader>md", M.resolve, { desc = "Review: resolve thread" })
   map("n", "<leader>mu", M.reopen, { desc = "Review: reopen resolved thread" })
