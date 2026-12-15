@@ -167,7 +167,7 @@ describe("revai client", function()
     it_cli("marks a thread unread when the agent replies, and read once opened", function()
       local id = cli({ "new", "--path", "a.txt", "--lines", "4" }, "q").id
       vim.cmd("edit")
-      assert.same({ [4] = "RevaiDevSign" }, signs())
+      assert.same({ [4] = "RevaiAgentSign" }, signs())
       cli({ "reply", id, "--as", "agent" }, "answer")
       assert.is_true(vim.wait(3000, function() return signs()[4] == "RevaiUnreadSign" end, 20))
       vim.api.nvim_win_set_cursor(0, { 4, 0 })
@@ -198,6 +198,68 @@ describe("revai client", function()
     end)
   end)
 
+  describe("float state", function()
+    local function border(win)
+      return vim.wo[win].winhighlight, vim.api.nvim_win_get_config(win).title[1][1]
+    end
+    local function top(win)
+      return vim.api.nvim_win_call(win, function() return vim.fn.getline(vim.fn.line("w0")) end)
+    end
+    local function long(word)
+      local out = {}
+      for i = 1, 60 do out[i] = word .. " " .. i .. "  " end
+      return table.concat(out, "\n")
+    end
+
+    it_cli("previews from the first unread message, then from the end", function()
+      local id = cli({ "new", "--path", "a.txt", "--lines", "4" }, long("question")).id
+      cli({ "reply", id, "--as", "agent" }, long("caveat"))
+      cli({ "reply", id, "--as", "agent" }, long("comment"))
+      vim.cmd("edit")
+      vim.api.nvim_win_set_cursor(0, { 4, 0 })
+      revai.preview()
+      local function float()
+        for _, w in ipairs(vim.api.nvim_list_wins()) do
+          if vim.api.nvim_win_get_config(w).relative ~= "" then return w end
+        end
+      end
+      local win = float()
+      assert.matches("── agent", top(win), 1, true)
+      assert.equals("caveat 1  ", vim.api.nvim_buf_get_lines(vim.api.nvim_win_get_buf(win), vim.api.nvim_win_get_cursor(win)[1],
+        vim.api.nvim_win_get_cursor(win)[1] + 1, false)[1])
+      local hl, title = border(win)
+      assert.equals("FloatBorder:RevaiWaitingSign", hl)
+      assert.matches("your turn · a.txt:4", title, 1, true)
+      vim.api.nvim_win_close(win, true)
+      revai.preview()
+      win = float()
+      assert.equals(vim.api.nvim_buf_line_count(vim.api.nvim_win_get_buf(win)), vim.api.nvim_win_get_cursor(win)[1])
+    end)
+
+    it_cli("frames the thread window by its state, live", function()
+      local id = cli({ "new", "--path", "a.txt", "--lines", "4" }, long("question")).id
+      compose(4, "")
+      local win = revai.current_view().tl_win
+      local hl, title = border(win)
+      assert.equals("FloatBorder:RevaiAgentSign", hl)
+      assert.matches("with agent", title, 1, true)
+      cli({ "reply", id, "--as", "agent" }, long("caveat"))
+      assert.is_true(vim.wait(3000, function() return border(win) == "FloatBorder:RevaiWaitingSign" end, 20))
+      assert.matches("── agent", top(win), 1, true)
+      assert.equals("FloatBorder:RevaiWaitingSign", vim.wo[revai.current_view().c_win].winhighlight)
+    end)
+
+    it_cli("counts threads by stage for the statusline", function()
+      cli({ "new", "--path", "a.txt", "--lines", "4" }, "q")
+      cli({ "new", "--as", "agent", "--path", "a.txt", "--lines", "6" }, "finding")
+      cli({ "new", "--path", "a.txt", "--lines", "8" }, "! comment")
+      vim.cmd("edit")
+      revai.refresh()
+      local text = table.concat(vim.tbl_map(function(s) return s[2] end, revai.statusline()), " ")
+      assert.matches("1 you .* 1 agent .* 1 ready .* 1/3", text)
+    end)
+  end)
+
   describe("navigation and lists", function()
     it_cli("resolves and reopens threads", function()
       cli({ "new", "--path", "a.txt", "--lines", "6" }, "q")
@@ -206,7 +268,7 @@ describe("revai client", function()
       revai.resolve()
       assert.same({}, signs())
       revai.reopen()
-      assert.same({ [6] = "RevaiDevSign" }, signs())
+      assert.same({ [6] = "RevaiAgentSign" }, signs())
     end)
 
     it_cli("jumps between threads, wrapping", function()
@@ -232,6 +294,57 @@ describe("revai client", function()
       local items = vim.fn.getqflist({ items = 0 }).items
       assert.same({ b, a }, vim.tbl_map(function(i) return i.user_data.revai_id end, items))
       assert.equals(7, items[1].lnum)
+    end)
+
+    it_cli("steps through the threads waiting on you without skipping as they are answered", function()
+      local ids = {}
+      for i, line in ipairs({ 2, 5, 8 }) do
+        ids[i] = cli({ "new", "--as", "agent", "--path", "a.txt", "--lines", tostring(line) }, "finding " .. i).id
+      end
+      cli({ "new", "--path", "a.txt", "--lines", "11" }, "for the agent")
+      vim.cmd("edit")
+      revai.quickfix("dev")
+      local function listed()
+        return vim.tbl_map(function(i) return i.user_data.revai_id end, vim.fn.getqflist({ items = 0 }).items)
+      end
+      assert.same(ids, listed())
+      revai.qf_step("cnext")
+      assert.equals(2, vim.fn.line("."))
+      compose(2, "answer")
+      vim.cmd("write")
+      vim.cmd("normal q")
+      assert.same({ ids[2], ids[3] }, listed())
+      vim.api.nvim_set_current_win(file_win)
+      revai.refresh_qf()
+      revai.qf_step("cnext")
+      assert.equals(5, vim.fn.line("."))
+      revai.qf_step("cnext")
+      assert.equals(8, vim.fn.line("."))
+    end)
+
+    it_cli("resolves a general thread from the list", function()
+      local id = cli({ "new", "--as", "agent" }, "general").id
+      local other = cli({ "new", "--as", "agent", "--path", "a.txt", "--lines", "2" }, "inline").id
+      vim.cmd("edit")
+      revai.quickfix("dev")
+      revai.qf_step("cfirst")
+      vim.cmd("copen")
+      for i, item in ipairs(vim.fn.getqflist({ items = 0 }).items) do
+        if item.user_data.revai_id == id then vim.api.nvim_win_set_cursor(0, { i, 0 }) end
+      end
+      revai.qf_resolve()
+      assert.equals("resolved", cli({ "show", id }).status)
+      assert.same({ other }, vim.tbl_map(function(i) return i.user_data.revai_id end, vim.fn.getqflist({ items = 0 }).items))
+    end)
+
+    it_cli("lists sends to post, and says where things stand when there are none", function()
+      local id = cli({ "new", "--as", "agent", "--path", "a.txt", "--lines", "2" }, "finding").id
+      vim.cmd("edit")
+      revai.quickfix("unposted")
+      assert.matches("1 your turn · 0 with agent", notes[#notes].msg, 1, true)
+      cli({ "reply", id, "--as", "dev" }, "!")
+      revai.quickfix("unposted")
+      assert.equals(1, #vim.fn.getqflist({ items = 0 }).items)
     end)
 
     it_cli("previews the thread when entering a quickfix item", function()
@@ -262,7 +375,7 @@ describe("revai client", function()
       assert.matches("Bitbucket: skipped", notes[#notes].msg, 1, true)
       assert.matches("Local: 1 moved, 0 restored, 1 orphaned", notes[#notes].msg, 1, true)
       assert.matches("orphaned " .. gone, notes[#notes].msg, 1, true)
-      assert.same({ [6] = "RevaiDevSign" }, signs())
+      assert.same({ [6] = "RevaiAgentSign" }, signs())
       assert.equals("orphaned", cli({ "show", gone }).status)
       assert.equals(6, cli({ "show", id }).anchor.start)
     end)

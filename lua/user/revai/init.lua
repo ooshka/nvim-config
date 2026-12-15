@@ -28,32 +28,26 @@ local tl_ns = vim.api.nvim_create_namespace("revai_timeline")
 local function hl(name, link)
   vim.api.nvim_set_hl(0, name, { link = link, default = true })
 end
-hl("RevaiDevSign", "DiagnosticInfo")
-hl("RevaiAgentSign", "DiagnosticHint")
-hl("RevaiRemoteSign", "DiagnosticOk")
 hl("RevaiRange", "NonText")
-hl("RevaiPendingSign", "DiagnosticWarn")
-hl("RevaiUnreadSign", "DiagnosticWarn")
-hl("RevaiWaitingSign", "DiagnosticError")
-hl("RevaiQueuedSign", "DiagnosticWarn")
 hl("RevaiFailedSign", "DiagnosticError")
+hl("RevaiUnreadSign", "DiagnosticWarn")
+hl("RevaiWaitingSign", "DiagnosticWarn")
+hl("RevaiPendingSign", "DiagnosticInfo")
+hl("RevaiAgentSign", "DiagnosticInfo")
+hl("RevaiQueuedSign", "DiagnosticOk")
+hl("RevaiDoneSign", "Comment")
 hl("RevaiPrivateHeader", "Comment")
 hl("RevaiPublicHeader", "DiagnosticOk")
 hl("RevaiSendHeader", "DiagnosticWarn")
 hl("RevaiTitle", "Title")
 
-local ORIGIN = {
-  dev = { icon = "\u{f075}", hl = "RevaiDevSign", priority = 20 },
-  agent = { icon = "\u{f06a9}", hl = "RevaiAgentSign", priority = 19 },
-  remote = { icon = "\u{f0c0}", hl = "RevaiRemoteSign", priority = 18 },
+local STATE_HL = {
+  failed = "RevaiFailedSign", unread = "RevaiUnreadSign", waiting = "RevaiWaitingSign",
+  pending = "RevaiPendingSign", agent = "RevaiAgentSign", queued = "RevaiQueuedSign", done = "RevaiDoneSign",
 }
-local STATE = {
-  pending = { icon = "\u{f252}", hl = "RevaiPendingSign" },
-  failed = { icon = "\u{f071}", hl = "RevaiFailedSign" },
-  unread = { icon = "\u{f444}", hl = "RevaiUnreadSign" },
-  queued = { icon = "\u{f1d8}", hl = "RevaiQueuedSign" },
-  waiting = { icon = "\u{f059}", hl = "RevaiWaitingSign" },
-}
+
+-- Among threads on one line, the one to act on shows.
+local SIGN_PRIORITY = { dev = 22, agent = 21, ready = 20, done = 19 }
 
 local utc_offset = os.time() - os.time(os.date("!*t"))
 
@@ -190,15 +184,13 @@ function M.refresh(buf)
   end
   list = core.visible(list, rel)
   for _, t in ipairs(list) do
-    local origin = ORIGIN[t.origin] or ORIGIN.dev
     local state = core.state(t)
-    local head = state and STATE[state] or origin
     for l = t.anchor.start, math.min(t.anchor["end"], count) do
       local first = l == t.anchor.start
       vim.api.nvim_buf_set_extmark(buf, ns, l - 1, 0, {
-        sign_text = first and head.icon or "│",
-        sign_hl_group = first and head.hl or "RevaiRange",
-        priority = origin.priority + (state and 2 or 0),
+        sign_text = first and core.ICON[state] or "│",
+        sign_hl_group = first and STATE_HL[state] or "RevaiRange",
+        priority = SIGN_PRIORITY[t.stage],
       })
     end
   end
@@ -210,6 +202,24 @@ local function render_thread(root, id)
   local full, err = cli(root, { "show", id })
   if not full then return nil, err end
   return core.render(full, repo(root).by_id[id], utc_offset)
+end
+
+-- Colours the window's border by the state of `summaries`, the threads it
+-- shows, and names that state in its title.
+local function set_frame(win, summaries)
+  if not (win and vim.api.nvim_win_is_valid(win)) or #summaries == 0 then return end
+  local title, state = core.title(summaries)
+  vim.wo[win].winhighlight = "FloatBorder:" .. STATE_HL[state]
+  vim.api.nvim_win_set_config(win, { title = { { title, STATE_HL[state] } }, title_pos = "center" })
+end
+
+-- Shows line `unread` at the top of the window, or else its last line at the
+-- bottom.
+local function show_from(win, unread)
+  vim.api.nvim_win_call(win, function()
+    vim.api.nvim_win_set_cursor(win, { unread or vim.api.nvim_buf_line_count(0), 0 })
+    vim.cmd("normal! " .. (unread and "zt" or "zb"))
+  end)
 end
 
 local function set_lines(buf, lines, marks)
@@ -224,7 +234,8 @@ end
 
 -- Preview --------------------------------------------------------------------
 
-local preview = { win = nil, src_win = nil }
+-- The open preview: { win, buf, src_win, root, ids }.
+local preview = {}
 
 local function close_preview()
   if preview.win and vim.api.nvim_win_is_valid(preview.win) then
@@ -233,7 +244,7 @@ local function close_preview()
   preview.win = nil
 end
 
-local function show_preview(lines, marks)
+local function open_preview(lines)
   -- The preview closes on a real cursor move away from where it opened. The
   -- built-in CursorMoved close event is not used because a jump that precedes
   -- the preview fires CursorMoved after the float is already open.
@@ -247,10 +258,7 @@ local function show_preview(lines, marks)
     focus_id = "revai",
     close_events = { "InsertEnter", "BufHidden" },
   })
-  for _, mk in ipairs(marks or {}) do
-    vim.api.nvim_buf_set_extmark(pbuf, tl_ns, mk[1], 0, { line_hl_group = mk[2] })
-  end
-  preview.win = pwin
+  preview.buf, preview.win = pbuf, pwin
   vim.api.nvim_create_autocmd("CursorMoved", {
     buffer = src,
     callback = function()
@@ -265,17 +273,60 @@ local function show_preview(lines, marks)
   })
 end
 
-local function preview_threads(root, list)
-  local lines, marks = {}, {}
-  for i, t in ipairs(list) do
-    local l, m = render_thread(root, t.id)
-    if not l then return report(m) end
+-- The threads `ids` one after another: lines, line highlights and the line of
+-- the first unread message; or nil and an error.
+local function render_threads(root, ids)
+  local lines, marks, unread = {}, {}, nil
+  for i, id in ipairs(ids) do
+    local l, m, u = render_thread(root, id)
+    if not l then return nil, m end
     if i > 1 then vim.list_extend(lines, { "", "---", "" }) end
     for _, mk in ipairs(m) do table.insert(marks, { mk[1] + #lines, mk[2] }) end
+    if u and not unread then unread = u + #lines end
     vim.list_extend(lines, l)
-    mark_read(root, t.id)
   end
-  show_preview(lines, marks)
+  return lines, marks, unread
+end
+
+local function summaries_of(root, ids)
+  local out = {}
+  for _, id in ipairs(ids) do table.insert(out, repo(root).by_id[id]) end
+  return out
+end
+
+-- Updates a window showing threads, moving to the first unread message or the
+-- end when their messages changed. The first line carries only the state.
+local function update_text(win, buf, lines, marks, unread)
+  local shown = vim.api.nvim_buf_get_lines(buf, 1, -1, false)
+  if vim.deep_equal(shown, vim.list_slice(lines, 2)) then
+    vim.bo[buf].modifiable = true
+    vim.api.nvim_buf_set_text(buf, 0, 0, 0, -1, { lines[1] })
+    vim.bo[buf].modifiable = false
+    return
+  end
+  set_lines(buf, lines, marks)
+  if vim.api.nvim_win_is_valid(win) then show_from(win, unread) end
+end
+
+local function refresh_preview()
+  if not (preview.win and vim.api.nvim_win_is_valid(preview.win)) then return end
+  local lines, marks, unread = render_threads(preview.root, preview.ids)
+  if not lines then return end
+  update_text(preview.win, preview.buf, lines, marks, unread)
+  set_frame(preview.win, summaries_of(preview.root, preview.ids))
+end
+
+local function preview_threads(root, ids)
+  local lines, marks, unread = render_threads(root, ids)
+  if not lines then return report(marks) end
+  open_preview(lines)
+  preview.root, preview.ids = root, ids
+  -- The float reflows the markdown it is given; line numbers hold only for
+  -- the text as rendered.
+  set_lines(preview.buf, lines, marks)
+  show_from(preview.win, unread)
+  set_frame(preview.win, summaries_of(root, ids))
+  for _, id in ipairs(ids) do mark_read(root, id) end
 end
 
 -- With a preview already open, moves focus into it so it can be scrolled.
@@ -288,7 +339,7 @@ function M.preview()
   if not root then return end
   local hits = at_line(root, rel, vim.fn.line("."))
   if #hits == 0 then return vim.notify("No review thread on this line") end
-  preview_threads(root, hits)
+  preview_threads(root, vim.tbl_map(function(t) return t.id end, hits))
 end
 
 -- Drafts ---------------------------------------------------------------------
@@ -364,20 +415,25 @@ end
 
 local function render_view()
   if not view or not vim.api.nvim_buf_is_valid(view.tl_buf) then return end
-  local lines, marks
+  local lines, marks, unread
   if view.id then
-    lines, marks = render_thread(view.root, view.id)
+    lines, marks, unread = render_thread(view.root, view.id)
     if not lines then return report(marks) end
   else
     local tg = view.target
     local span = tg.start == tg.end_ and tostring(tg.start) or (tg.start .. "-" .. tg.end_)
     lines, marks = { string.format("%s:%s · new thread", tg.path, span) }, { { 0, "RevaiTitle" } }
   end
-  set_lines(view.tl_buf, lines, marks)
-  if vim.api.nvim_win_is_valid(view.tl_win) then
-    vim.api.nvim_win_set_cursor(view.tl_win, { #lines, 0 })
+  update_text(view.tl_win, view.tl_buf, lines, marks, unread)
+  if not view.id then return end
+  local summary = repo(view.root).by_id[view.id]
+  if summary then
+    set_frame(view.tl_win, { summary })
+    if vim.api.nvim_win_is_valid(view.c_win) then
+      vim.wo[view.c_win].winhighlight = vim.wo[view.tl_win].winhighlight
+    end
   end
-  if view.id then mark_read(view.root, view.id) end
+  mark_read(view.root, view.id)
 end
 
 -- Adds the compose text to the thread, creating the thread for a new one.
@@ -603,78 +659,121 @@ end
 
 -- Quickfix -------------------------------------------------------------------
 
-local QF_TITLE = "Review: open threads"
+-- The review list in quickfix, rebuilt in place when thread states change:
+-- { root, list, ids, passed }. `passed` means the current item is already the
+-- next one to visit: nothing in the list was visited yet, or the thread
+-- visited last has left it.
+local qf
 
--- The root whose threads fill the review list in quickfix, rebuilt in place
--- when thread states change.
-local qf_root
+local function qf_ids(items)
+  return vim.tbl_map(function(i) return i.user_data.revai_id end, items)
+end
 
-local function qf_items(root)
-  return core.qf_items(root, threads(root))
+-- Whether quickfix holds the review list, rather than one loaded since.
+local function qf_current()
+  return qf ~= nil and vim.fn.getqflist({ title = 0 }).title == qf.list.title
 end
 
 function M.refresh_qf()
-  if not qf_root then return end
-  local cur = vim.fn.getqflist({ title = 0, idx = 0 })
-  if cur.title ~= QF_TITLE then return end
-  vim.fn.setqflist({}, "r", { title = QF_TITLE, items = qf_items(qf_root), idx = cur.idx })
+  if not qf_current() then return end
+  local items = core.qf_items(qf.root, threads(qf.root), qf.list.filter, qf.ids)
+  local ids = qf_ids(items)
+  local at = vim.fn.getqflist({ idx = 0 }).idx
+  local idx, passed = core.follow(qf.ids, at, ids)
+  qf.passed = passed or (qf.passed and ids[idx] == qf.ids[at])
+  qf.ids = ids
+  vim.fn.setqflist({}, "r", { title = qf.list.title, items = items, idx = idx })
 end
 
-function M.quickfix()
+local function describe_counts(c)
+  return string.format("%d your turn · %d with agent · %d ready to post · %d done", c.dev, c.agent, c.ready, c.done)
+end
+
+-- Loads one of `core.LISTS` into quickfix, every open thread by default.
+function M.quickfix(name)
   local root = git_root(vim.api.nvim_buf_get_name(0))
   if not root then return vim.notify("Not inside a git repository", vim.log.levels.WARN) end
   reload(root)
-  local items = qf_items(root)
-  if #items == 0 then return vim.notify("No review threads found", vim.log.levels.WARN) end
-  vim.fn.setqflist({}, " ", { title = QF_TITLE, items = items })
-  qf_root = root
+  local list = core.LISTS[name or "all"]
+  local items = core.qf_items(root, threads(root), list.filter)
+  if #items == 0 then
+    return vim.notify(list.title .. ": none\n" .. describe_counts(core.counts(threads(root))))
+  end
+  vim.fn.setqflist({}, " ", { title = list.title, items = items })
+  qf = { root = root, list = list, ids = qf_ids(items), passed = true }
   vim.cmd("copen")
   vim.cmd("wincmd p")
 end
 
--- Runs a quickfix motion (:cnext etc.) and previews the thread landed on when
--- the item came from a review list.
-function M.qf_step(cmd)
-  close_preview()
-  local ok, err = pcall(vim.cmd, vim.v.count1 .. cmd)
-  if not ok then
-    vim.notify((tostring(err):gsub("^.-:E", "E")), vim.log.levels.WARN)
-    return
-  end
-  local qf = vim.fn.getqflist({ idx = 0, items = 0 })
-  local item = qf.items[qf.idx]
-  local data = item and item.user_data
-  if type(data) == "table" and data.revai_id then
-    preview_threads(data.revai_root, { { id = data.revai_id } })
-  end
-end
-
--- Jumps to the quickfix item under the cursor, like <CR>, and previews its
--- thread when it came from a review list.
-function M.qf_enter()
-  close_preview()
-  local idx = vim.fn.line(".")
-  local ok, err = pcall(vim.cmd, idx .. "cc")
-  if not ok then
-    vim.notify((tostring(err):gsub("^.-:E", "E")), vim.log.levels.WARN)
-    return
-  end
+-- The review thread of quickfix item `idx`: root and id, or nil.
+local function qf_thread(idx)
   local item = vim.fn.getqflist({ items = 0 }).items[idx]
   local data = item and item.user_data
-  if type(data) == "table" and data.revai_id then
-    preview_threads(data.revai_root, { { id = data.revai_id } })
+  if type(data) == "table" and data.revai_id then return data.revai_root, data.revai_id end
+end
+
+-- Runs an Ex command that moves through quickfix, then previews the thread it
+-- lands on when that item came from a review list.
+local function qf_move(cmd)
+  close_preview()
+  local ok, err = pcall(vim.cmd, cmd)
+  if not ok then
+    vim.notify((tostring(err):gsub("^.-:E", "E")), vim.log.levels.WARN)
+    return
   end
+  if qf then qf.passed = false end
+  local root, id = qf_thread(vim.fn.getqflist({ idx = 0 }).idx)
+  if root then preview_threads(root, { id }) end
+end
+
+-- Runs :cnext or :cprevious, repeated by a count.
+function M.qf_step(cmd)
+  local count = vim.v.count1
+  if cmd == "cnext" and qf_current() and qf.passed then
+    return qf_move(math.min(vim.fn.getqflist({ idx = 0 }).idx + count - 1, #qf.ids) .. "cc")
+  end
+  qf_move(count .. cmd)
+end
+
+-- Jumps to the quickfix item under the cursor, like <CR>.
+function M.qf_enter()
+  qf_move(vim.fn.line(".") .. "cc")
 end
 
 -- Opens the thread of the quickfix item under the cursor.
 function M.qf_open()
-  local qf = vim.fn.getqflist({ items = 0 })
-  local item = qf.items[vim.fn.line(".")]
-  local data = item and item.user_data
-  if type(data) == "table" and data.revai_id then
-    vim.cmd("wincmd p")
-    open_thread(data.revai_root, data.revai_id)
+  local root, id = qf_thread(vim.fn.line("."))
+  if not root then return end
+  vim.cmd("wincmd p")
+  open_thread(root, id)
+end
+
+-- Resolves the thread of the quickfix item under the cursor, the way to
+-- resolve one that is not on a line of code.
+function M.qf_resolve()
+  local root, id = qf_thread(vim.fn.line("."))
+  if not root then return end
+  set_status(root, id, "resolve")
+  vim.notify("Review thread resolved")
+end
+
+-- Statusline segments ({ highlight, text }) for the review of the current
+-- buffer's repository, once it is loaded.
+local roots = {}
+function M.statusline()
+  local buf = vim.api.nvim_get_current_buf()
+  local root
+  if view and (buf == view.c_buf or buf == view.tl_buf) then
+    root = view.root
+  else
+    local path = vim.bo[buf].buftype == "" and vim.api.nvim_buf_get_name(buf) or ""
+    if path == "" then path = vim.fn.getcwd() end
+    if roots[path] == nil then roots[path] = git_root(path) or false end
+    root = roots[path]
   end
+  local r = root and repos[root]
+  if not r then return {} end
+  return vim.tbl_map(function(s) return { STATE_HL[s[1]], s[2] } end, core.progress(r.threads))
 end
 
 function M.status()
@@ -689,7 +788,7 @@ function M.status()
   vim.notify(table.concat({
     "Review " .. s.review,
     string.format("%d open · %d resolved · %d orphaned", c.open, c.resolved, c.orphaned),
-    string.format("waiting: %d on agent · %d on you", c.waiting_on_agent, c.waiting_on_dev),
+    describe_counts(s.stages),
     string.format("sends not posted: %d failed · %d queued", c.failed or 0, c.queued),
     "agent: " .. (run and string.format("running %s since %s", run.request, run.started_at) or "idle"),
     "spend: " .. (spend and string.format("$%.2f over %d runs", spend.cost, spend.runs) or "none yet"),
@@ -795,6 +894,9 @@ refresh_views = function(root)
     M.refresh(buf)
   end
   M.refresh_qf()
+  refresh_preview()
+  local ok, lualine = pcall(require, "lualine")
+  if ok then lualine.refresh() end
   if view and view.root == root and view.id then render_view() end
 end
 
@@ -807,7 +909,7 @@ function M.reset()
   for _, r in pairs(repos) do
     for _, w in ipairs(r.watchers or {}) do w:close() end
   end
-  repos, qf_root, drafts = {}, nil, nil
+  repos, qf, drafts, roots = {}, nil, nil, {}
 end
 
 -- Setup ----------------------------------------------------------------------
@@ -820,7 +922,9 @@ function M.setup()
   map("x", "<leader>mc", M.thread_range, { desc = "Review: start thread on selection" })
   map("n", "<leader>md", M.resolve, { desc = "Review: resolve thread" })
   map("n", "<leader>mu", M.reopen, { desc = "Review: reopen resolved thread" })
-  map("n", "<leader>ml", M.quickfix, { desc = "Review: open threads to quickfix" })
+  map("n", "<leader>ml", function() M.quickfix("all") end, { desc = "Review: list open threads" })
+  map("n", "<leader>mw", function() M.quickfix("dev") end, { desc = "Review: list threads waiting on you" })
+  map("n", "<leader>mq", function() M.quickfix("unposted") end, { desc = "Review: list sends to post" })
   map("n", "<leader>mi", M.status, { desc = "Review: status" })
   map("n", "<leader>ms", M.sync, { desc = "Review: re-place threads (sync)" })
   map("n", "<leader>mp", M.post, { desc = "Review: post queued sends to the PR" })
@@ -844,6 +948,7 @@ function M.setup()
     pattern = "qf",
     callback = function(args)
       map("n", "<leader>mo", M.qf_open, { buffer = args.buf, desc = "Review: open thread" })
+      map("n", "<leader>md", M.qf_resolve, { buffer = args.buf, desc = "Review: resolve thread" })
       if vim.fn.getwininfo(vim.fn.win_getid())[1].loclist == 0 then
         map("n", "<CR>", M.qf_enter, { buffer = args.buf, desc = "Go to item and preview its review thread" })
       end

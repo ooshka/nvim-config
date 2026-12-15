@@ -34,14 +34,44 @@ describe("fmt_time", function()
 end)
 
 describe("state", function()
-  it("ranks failed, pending, unread, queued, then waiting", function()
-    local t = summary({ queued = 1, waiting_on = "dev" })
-    assert.equals("failed", core.state(summary({ failed = 1, pending = true, unread = true })))
-    assert.equals("pending", core.state(summary({ pending = true, unread = true, queued = 1 })))
-    assert.equals("unread", core.state(summary({ unread = true, queued = 1 })))
-    assert.equals("queued", core.state(t))
-    assert.equals("waiting", core.state(summary({ waiting_on = "dev" })))
-    assert.is_nil(core.state(summary({ waiting_on = "agent" })))
+  it("tells stages apart by what there is to do", function()
+    local state = function(over) return core.state(summary(over)) end
+    assert.equals("failed", state({ stage = "dev", failed = 1, unread = true }))
+    assert.equals("unread", state({ stage = "dev", unread = true, queued = 1 }))
+    assert.equals("waiting", state({ stage = "dev" }))
+    assert.equals("pending", state({ stage = "agent", pending = true }))
+    assert.equals("agent", state({ stage = "agent" }))
+    assert.equals("queued", state({ stage = "ready", queued = 1 }))
+    assert.equals("done", state({ stage = "done" }))
+  end)
+end)
+
+describe("progress", function()
+  local text = function(list) return vim.tbl_map(function(s) return s[1] .. ":" .. s[2]:gsub("^%S+ ", "") end, core.progress(list)) end
+
+  it("counts stages, leaving out empty ones but the developer's", function()
+    assert.same({}, core.progress({}))
+    assert.same({ "waiting:1 you", "agent:2 agent", "done:1/4" }, text({
+      summary({ stage = "dev" }), summary({ stage = "agent" }), summary({ stage = "agent" }), summary({ stage = "done" }) }))
+    assert.same({ "done:0 you", "queued:1 ready", "done:1/1" }, text({ summary({ stage = "ready" }) }))
+  end)
+end)
+
+describe("title", function()
+  it("names the most urgent state", function()
+    local title, state = core.title({ summary({ stage = "agent" }) })
+    assert.same({ " \u{f06a9} with agent · a.lua:3-4 ", "agent" }, { title, state })
+    title, state = core.title({ summary({ stage = "done" }), summary({ stage = "dev" }) })
+    assert.same({ " \u{f059} your turn · 2 threads ", "waiting" }, { title, state })
+  end)
+end)
+
+describe("follow", function()
+  it("stays on the thread, or moves to the next one left", function()
+    assert.same({ 2, false }, { core.follow({ "a", "b" }, 2, { "a", "b", "c" }) })
+    assert.same({ 2, true }, { core.follow({ "a", "b", "c", "d" }, 2, { "a", "d" }) })
+    assert.same({ 1, false }, { core.follow({ "a", "b" }, 2, { "a" }) })
+    assert.same({ 1, false }, { core.follow({ "a" }, 1, {}) })
   end)
 end)
 
@@ -141,24 +171,32 @@ end)
 
 describe("qf_items", function()
   local list = {
-    summary({ id = "z", anchor = { path = "z.lua", side = "new", start = 1, ["end"] = 1 }, first_line = "zed" }),
-    summary({ id = "b", anchor = { path = "a.lua", side = "new", start = 9, ["end"] = 9 }, origin = "agent", unread = true }),
-    summary({ id = "a", status = "orphaned", first_line = "lost" }),
-    summary({ id = "o", origin = "remote", remote = { outdated = true }, first_line = "stale",
+    summary({ id = "z", stage = "agent", anchor = { path = "z.lua", side = "new", start = 1, ["end"] = 1 }, first_line = "zed" }),
+    summary({ id = "b", stage = "dev", anchor = { path = "a.lua", side = "new", start = 9, ["end"] = 9 }, origin = "agent", unread = true }),
+    summary({ id = "a", stage = "agent", status = "orphaned", first_line = "lost" }),
+    summary({ id = "o", stage = "agent", origin = "remote", remote = { outdated = true }, first_line = "stale",
       anchor = { path = "y.lua", side = "new", start = 1, ["end"] = 1 } }),
-    summary({ id = "r", status = "resolved" }),
-    summary({ id = "g", anchor = false, first_line = "general" }),
+    summary({ id = "r", stage = "done", status = "resolved" }),
+    summary({ id = "q", stage = "ready", status = "resolved", queued = 1 }),
+    summary({ id = "g", stage = "agent", anchor = false, first_line = "general" }),
   }
+  local ids = function(items) return vim.tbl_map(function(i) return i.user_data.revai_id end, items) end
 
-  it("sorts unresolved threads by state, then location, and tags them", function()
+  it("sorts open threads by state, then location, and tags them", function()
     local items = core.qf_items("/repo", list)
-    assert.same({ "b", "g", "a", "o", "z" }, vim.tbl_map(function(i) return i.user_data.revai_id end, items))
+    assert.same({ "b", "g", "a", "o", "z", "q" }, ids(items))
     assert.equals("/repo/a.lua", items[1].filename)
     assert.equals(9, items[1].lnum)
     assert.equals("\u{f444} [agent] hello", items[1].text)
-    assert.equals("  [dev] general", items[2].text)
+    assert.equals("\u{f06a9} [dev] general", items[2].text)
     assert.is_nil(items[2].filename)
-    assert.equals("  [dev orphaned] lost", items[3].text)
-    assert.equals("  [remote outdated] stale", items[4].text)
+    assert.equals("\u{f06a9} [dev orphaned] lost", items[3].text)
+    assert.equals("\u{f06a9} [remote outdated] stale", items[4].text)
+  end)
+
+  it("filters by list and keeps a given order", function()
+    assert.same({ "b" }, ids(core.qf_items("/repo", list, core.LISTS.dev.filter)))
+    assert.same({ "q" }, ids(core.qf_items("/repo", list, core.LISTS.unposted.filter)))
+    assert.same({ "z", "a", "b", "g", "o", "q" }, ids(core.qf_items("/repo", list, nil, { "z", "a" })))
   end)
 end)

@@ -59,6 +59,15 @@ local function review_agent_status()
   return require("user.revai.agent").is_busy() and "󰚩 review" or ""
 end
 
+-- Review threads by stage, and how many of them need nothing more.
+local function review_progress()
+  local out = {}
+  for _, s in ipairs(require("user.revai").statusline()) do
+    table.insert(out, "%#" .. s[1] .. "#" .. s[2])
+  end
+  return table.concat(out, "  ")
+end
+
 require("lualine").setup({
   options = {
     theme = lualine_theme,
@@ -66,6 +75,7 @@ require("lualine").setup({
   },
   sections = {
     lualine_x = {
+      review_progress,
       { review_agent_status, color = { fg = nova.purple } },
       { autosave_status, color = { fg = nova.green } },
       { function() return "●" end, color = lsp_status_color },
