@@ -90,11 +90,13 @@ describe("visible and at_line", function()
     summary({ id = "f", anchor = false }),
     summary({ id = "g", anchor = { path = "a.lua", side = "new", start = 10, ["end"] = 12 } }),
     summary({ id = "h", origin = "remote", remote = { outdated = true } }),
+    summary({ id = "i", origin = "agent", remote = { outdated = true },
+      anchor = { path = "a.lua", side = "new", start = 20, ["end"] = 20 } }),
   }
   local ids = function(l) return vim.tbl_map(function(t) return t.id end, l) end
 
-  it("keeps open new-side threads in the file", function()
-    assert.same({ "a", "g" }, ids(core.visible(list, "a.lua")))
+  it("keeps open new-side threads in the file, and outdated ones only if local", function()
+    assert.same({ "a", "g", "i" }, ids(core.visible(list, "a.lua")))
   end)
 
   it("matches lines within the range", function()

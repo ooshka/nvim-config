@@ -93,13 +93,14 @@ function M.progress(summaries)
   return out
 end
 
--- Threads that get signs in the file `rel`: open, anchored on its new side,
--- and not outdated on Bitbucket.
+-- Threads that get signs in the file `rel`: open and anchored on its new
+-- side. A remote thread's anchor is Bitbucket's, so it is stale once outdated;
+-- revai keeps a local thread's anchor current, whatever Bitbucket says.
 function M.visible(summaries, rel)
   return vim.tbl_filter(function(t)
     local a = t.anchor
     return a ~= nil and a.path == rel and a.side == "new" and t.status == "open"
-      and not (t.remote and t.remote.outdated)
+      and not (t.origin == "remote" and t.remote and t.remote.outdated)
   end, summaries)
 end
 
