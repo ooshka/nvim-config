@@ -173,6 +173,30 @@ require("lazy").setup({
         map("[h", function() gs.nav_hunk("prev") end, "Previous Git hunk")
         map("<leader>hp", gs.preview_hunk, "Preview Git hunk")
         map("<leader>hb", function() gs.blame_line({ full = true }) end, "Blame current line")
+        -- Diffing against the merge-base with the default branch makes hunks show
+        -- everything the branch changes, matching what a PR shows.
+        map("<leader>hB", function()
+          if vim.g.gitsigns_review_base then
+            vim.g.gitsigns_review_base = nil
+            gs.change_base(nil, true)
+            vim.notify("Gitsigns: hunks vs index")
+            return
+          end
+          local dir = vim.fs.dirname(vim.api.nvim_buf_get_name(bufnr))
+          local git = "git -C " .. vim.fn.shellescape(dir) .. " "
+          local ref = vim.fn.systemlist(git .. "rev-parse --abbrev-ref origin/HEAD 2>/dev/null")[1]
+          if vim.v.shell_error ~= 0 or not ref or ref == "" then
+            ref = "main"
+          end
+          local base = vim.fn.systemlist(git .. "merge-base HEAD " .. vim.fn.shellescape(ref))[1]
+          if vim.v.shell_error ~= 0 or not base then
+            vim.notify("Gitsigns: no merge-base with " .. ref, vim.log.levels.WARN)
+            return
+          end
+          vim.g.gitsigns_review_base = base
+          gs.change_base(base, true)
+          vim.notify("Gitsigns: hunks vs merge-base with " .. ref)
+        end, "Toggle hunks vs PR base")
       end,
     },
   },
@@ -184,6 +208,10 @@ require("lazy").setup({
     opts = {
       diff = {
         layout = "side-by-side",
+      },
+      -- Changed text sits only slightly above its line color so comments stay legible on it.
+      highlights = {
+        char_brightness = 1.15,
       },
       keymaps = {
         view = {

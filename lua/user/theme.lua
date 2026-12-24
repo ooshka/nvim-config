@@ -9,6 +9,8 @@ local nova = {
   bright_green = "#7AC8B6", bright_yellow = "#D4B878",
   bright_blue = "#84BCE2", bright_purple = "#B0A0D8",
   bright_cyan = "#72D0CF", bright_white = "#DCE4F0",
+  diff_add = "#203D3B", diff_delete = "#40262F",
+  diff_change = "#242E40", diff_text = "#2F3F54",
 }
 
 vim.cmd("highlight clear")
@@ -18,6 +20,7 @@ vim.o.background = "dark"
 
 local set = vim.api.nvim_set_hl
 local function link(name, target) set(0, name, { link = target }) end
+
 
 local highlights = {
   Normal = { fg = nova.foreground, bg = "NONE" },
@@ -65,6 +68,10 @@ local highlights = {
   DiagnosticWarn = { fg = nova.yellow },
   DiagnosticInfo = { fg = nova.blue },
   DiagnosticHint = { fg = nova.cyan },
+  DiffAdd = { bg = nova.diff_add },
+  DiffDelete = { bg = nova.diff_delete },
+  DiffChange = { bg = nova.diff_change },
+  DiffText = { bg = nova.diff_text },
   GitSignsAdd = { fg = nova.green },
   GitSignsChange = { fg = nova.yellow },
   GitSignsDelete = { fg = nova.red },
