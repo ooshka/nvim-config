@@ -228,6 +228,33 @@ describe("revai client", function()
     end)
   end)
 
+  describe("un-queueing", function()
+    it_cli("takes a queued copy back from the preview, leaving it open", function()
+      local id = cli({ "new", "--as", "agent", "--path", "a.txt", "--lines", "5" }, "Polished.").id
+      vim.cmd("edit")
+      vim.api.nvim_win_set_cursor(0, { 5, 0 })
+      revai.preview()
+      revai.queue()
+      revai.unqueue()
+      assert.equals("Un-queued", notes[#notes].msg)
+      assert.equals(1, #cli({ "show", id }).messages)
+      assert.same({ [5] = "RevaiWaitingSign" }, signs())
+      assert.equals(2, #vim.api.nvim_list_wins())
+      revai.unqueue()
+      assert.matches("Nothing to un-queue", notes[#notes].msg, 1, true)
+    end)
+
+    it_cli("keeps typed text as a private comment, and the thread window open", function()
+      compose(5, "! my words")
+      vim.cmd("write")
+      revai.unqueue()
+      assert.is_not_nil(revai.current_view())
+      assert.matches("private comment", notes[#notes].msg, 1, true)
+      local m = cli({ "show", cli({ "list" })[1].id }).messages[1]
+      assert.same({ "comment", "my words" }, { m.kind, m.body })
+    end)
+  end)
+
   describe("live updates", function()
     it_cli("marks a thread unread when the agent replies, and read once opened", function()
       local id = cli({ "new", "--path", "a.txt", "--lines", "4" }, "q").id

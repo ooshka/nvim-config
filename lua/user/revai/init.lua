@@ -10,7 +10,8 @@
 -- kept as a draft, restored when the thread reopens, and stored on disk so it
 -- survives a restart. A message of `!` or `! <text>`
 -- is a send, queued until `revai post` publishes the review's sends together
--- (`M.post`). `M.queue` sends `!` for the thread on show.
+-- (`M.post`). `M.queue` sends `!` for the thread on show, and `M.unqueue` takes
+-- its latest unposted send back.
 --
 -- The thread list is cached per repository and reloaded when the review's
 -- threads directory changes, so replies written by the agent appear without
@@ -920,6 +921,29 @@ function M.queue()
   pick(root, summaries_of(root, preview.ids), "Queue the last message of", function(t) queue_last(root, t.id) end)
 end
 
+-- Takes back the latest unposted send of the thread on show, leaving its window
+-- open. Text the send does not share with the message before it stays in the
+-- thread as a private comment.
+function M.unqueue()
+  local root, ids
+  if view then
+    root, ids = view.root, { view.id }
+  elseif preview.win and vim.api.nvim_win_is_valid(preview.win) then
+    root, ids = preview.root, preview.ids
+  else
+    return vim.notify("Open or preview a review thread to un-queue its last send")
+  end
+  local list = vim.tbl_filter(function(t) return t.queued + t.failed > 0 end, summaries_of(root, ids))
+  if #list == 0 then return vim.notify("Nothing to un-queue in this thread", vim.log.levels.WARN) end
+  pick(root, list, "Un-queue the last send of", function(t)
+    local out, err = cli(root, { "unqueue", t.id })
+    if not out then return report(err) end
+    reload(root)
+    refresh_views(root)
+    vim.notify(out.kept and "Un-queued; its text stays as a private comment" or "Un-queued")
+  end)
+end
+
 -- Publishes the review's queued and failed sends to the PR (`revai post`)
 -- after confirming what will be posted.
 function M.post()
@@ -982,6 +1006,7 @@ function M.setup()
   map("n", "<leader>mo", M.open_thread, { desc = "Review: open thread" })
   map("n", "<leader>mk", M.preview, { desc = "Review: preview thread" })
   map("n", "<leader>my", M.queue, { desc = "Review: queue the shown thread's last message for the PR" })
+  map("n", "<leader>mY", M.unqueue, { desc = "Review: un-queue the shown thread's last unposted send" })
   map("x", "<leader>mc", M.thread_range, { desc = "Review: start thread on selection" })
   map("n", "<leader>md", M.resolve, { desc = "Review: resolve thread" })
   map("n", "<leader>mu", M.reopen, { desc = "Review: reopen resolved thread" })
