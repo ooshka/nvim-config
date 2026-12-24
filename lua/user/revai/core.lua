@@ -68,7 +68,9 @@ function M.title(summaries)
   local state = M.top_state(summaries)
   local t = summaries[1]
   local where = #summaries > 1 and (#summaries .. " threads") or vim.fs.basename(M.where(t))
-  return string.format(" %s %s · %s ", M.ICON[state], LABEL[state], where), state
+  local label = LABEL[state]
+  if #summaries == 1 and t.verdict and t.stage == "dev" then label = label .. ", " .. M.VERDICT[t.verdict] end
+  return string.format(" %s %s · %s ", M.ICON[state], label, where), state
 end
 
 -- Number of threads at each stage, and in all.
@@ -124,11 +126,15 @@ function M.next_thread(summaries, rel, lnum, direction)
   return list[#list]
 end
 
+-- What an audit concluded about a thread that is the developer's turn.
+M.VERDICT = { addressed = "\u{f058} addressed", needs_work = "\u{f0ad} needs work" }
+
 local function status_text(summary, full)
   local parts = { (summary or full).status }
   if summary and summary.waiting_on then
     table.insert(parts, "waiting on " .. summary.waiting_on)
   end
+  if summary and summary.verdict then table.insert(parts, M.VERDICT[summary.verdict]) end
   return table.concat(parts, ", ")
 end
 
@@ -173,6 +179,10 @@ M.LISTS = {
     filter = function(t) return t.status ~= "resolved" or t.stage ~= "done" end,
   },
   dev = { title = "Review: waiting on you", filter = function(t) return t.stage == "dev" end },
+  addressed = {
+    title = "Review: addressed, to resolve",
+    filter = function(t) return t.verdict == "addressed" end,
+  },
   unposted = {
     title = "Review: to post",
     filter = function(t) return (t.queued or 0) + (t.failed or 0) > 0 end,
@@ -201,6 +211,7 @@ function M.qf_items(root, summaries, filter, order)
     if t.status == "orphaned" then tag = tag .. " orphaned" end
     if t.anchor and t.anchor.side == "old" then tag = tag .. " old" end
     if t.remote and t.remote.outdated then tag = tag .. " outdated" end
+    if t.verdict then tag = tag .. " " .. M.VERDICT[t.verdict] end
     table.insert(items, {
       filename = t.anchor and (root .. "/" .. t.anchor.path) or nil,
       lnum = t.anchor and t.anchor.start or 0,

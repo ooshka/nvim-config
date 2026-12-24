@@ -22,16 +22,20 @@ function M.is_busy()
   return in_flight > 0
 end
 
--- Asks the agent to "reply" to every waiting thread or to "review" the
--- change, in the background.
+-- Asks the agent to "reply" to every waiting thread, to "review" the change
+-- or to "audit" the threads on the PR against its latest commit, in the
+-- background.
 function M.request(root, kind)
   set_in_flight(1)
   cli.run(root, { "agent", kind }, nil, function(out, err)
     set_in_flight(-1)
     if not out then return cli.report(err) end
     if out.cancelled then return vim.notify("Review agent: cancelled") end
+    local held = out.held and #out.held > 0
+      and "\nleft to you, with the agent or unposted: " .. table.concat(out.held, " ") or ""
     if #out.runs == 0 then
-      return vim.notify("Review agent: no threads are waiting on it")
+      return vim.notify(kind == "audit" and "Review agent: no threads to audit" .. held
+        or "Review agent: no threads are waiting on it")
     end
     for _, run in ipairs(out.runs) do
       local summary = vim.trim(run.result or "")
@@ -39,6 +43,10 @@ function M.request(root, kind)
         run.cost, run.total_cost, summary ~= "" and summary or "done")
       if run.opened and #run.opened > 0 then
         text = text .. string.format("\nopened %d thread%s", #run.opened, #run.opened == 1 and "" or "s")
+      end
+      if run.request == "audit" then
+        text = text .. string.format("\n%d addressed · %d need work · %d untouched",
+          #(run.addressed or {}), #(run.needs_work or {}), #(run.untouched or {})) .. held
       end
       local level
       if run.unanswered and #run.unanswered > 0 then
@@ -99,6 +107,8 @@ function M.setup()
     { desc = "Review agent: review the change" })
   map("n", "<leader>ma", with_root(function(root) M.request(root, "reply") end),
     { desc = "Review agent: answer all waiting threads" })
+  map("n", "<leader>mv", with_root(function(root) M.request(root, "audit") end),
+    { desc = "Review agent: verify PR threads against the latest push (audit)" })
   map("n", "<leader>mf", with_root(M.set_focus), { desc = "Review agent: set focus" })
   vim.api.nvim_create_user_command("ReviewCancel",
     with_root(simple({ "agent", "cancel" }, "Review agent: cancelled")),

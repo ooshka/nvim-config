@@ -64,6 +64,11 @@ describe("title", function()
     title, state = core.title({ summary({ stage = "done" }), summary({ stage = "dev" }) })
     assert.same({ " \u{f059} your turn · 2 threads ", "waiting" }, { title, state })
   end)
+
+  it("adds an audit's verdict", function()
+    assert.equals(" \u{f444} your turn, new, \u{f058} addressed · a.lua:3-4 ",
+      (core.title({ summary({ stage = "dev", unread = true, verdict = "addressed" }) })))
+  end)
 end)
 
 describe("follow", function()
@@ -192,6 +197,17 @@ describe("qf_items", function()
     assert.is_nil(items[2].filename)
     assert.equals("\u{f06a9} [dev orphaned] lost", items[3].text)
     assert.equals("\u{f06a9} [remote outdated] stale", items[4].text)
+  end)
+
+  it("marks and lists an audit's verdicts", function()
+    local audited = {
+      summary({ id = "f", stage = "dev", verdict = "addressed" }),
+      summary({ id = "w", stage = "dev", verdict = "needs_work" }),
+      summary({ id = "n", stage = "dev" }),
+    }
+    local items = core.qf_items("/repo", audited, core.LISTS.addressed.filter)
+    assert.same({ "f" }, ids(items))
+    assert.equals("\u{f059} [dev \u{f058} addressed] hello", items[1].text)
   end)
 
   it("filters by list and keeps a given order", function()

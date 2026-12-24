@@ -180,6 +180,11 @@ describe("review agent", function()
     assert.is_not_nil(note("no threads are waiting"))
   end)
 
+  it_cli("reports an audit without a synced pull request", function()
+    agent.request(repo, "audit")
+    assert.is_not_nil(note("run `revai sync` first"))
+  end)
+
   it_cli("reports a review request with nothing to review", function()
     agent.request(repo, "review")
     assert.is_not_nil(note("nothing to review"))

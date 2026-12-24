@@ -793,6 +793,7 @@ function M.status()
     "Review " .. s.review,
     string.format("%d open · %d resolved · %d orphaned", c.open, c.resolved, c.orphaned),
     describe_counts(s.stages),
+    string.format("audited: %d addressed · %d need work", s.verdicts.addressed, s.verdicts.needs_work),
     string.format("sends not posted: %d failed · %d queued", c.failed or 0, c.queued),
     "agent: " .. (run and string.format("running %s since %s", run.request, run.started_at) or "idle"),
     "spend: " .. (spend and string.format("$%.2f over %d runs", spend.cost, spend.runs) or "none yet"),
@@ -857,7 +858,16 @@ function M.sync()
   for _, o in ipairs(l.orphaned) do
     table.insert(lines, string.format("orphaned %s (was %s)", o.id, o.at))
   end
-  vim.notify(table.concat(lines, "\n"), #l.orphaned > 0 and vim.log.levels.WARN or nil)
+  local a = out.audit
+  local behind = a and a.head ~= a.pr_head
+  if behind then
+    table.insert(lines, string.format("The checkout (%s) is not the PR's latest commit (%s): pull or push, then sync again",
+      a.head:sub(1, 10), a.pr_head:sub(1, 10)))
+  elseif a and #a.threads > 0 then
+    table.insert(lines, string.format("%d PR threads not checked against %s: <leader>mv audits them",
+      #a.threads, a.head:sub(1, 10)))
+  end
+  vim.notify(table.concat(lines, "\n"), (behind or #l.orphaned > 0) and vim.log.levels.WARN or nil)
   reload(root)
   refresh_views(root)
 end
@@ -977,6 +987,7 @@ function M.setup()
   map("n", "<leader>mu", M.reopen, { desc = "Review: reopen resolved thread" })
   map("n", "<leader>ml", function() M.quickfix("all") end, { desc = "Review: list open threads" })
   map("n", "<leader>mw", function() M.quickfix("dev") end, { desc = "Review: list threads waiting on you" })
+  map("n", "<leader>mV", function() M.quickfix("addressed") end, { desc = "Review: list addressed threads to resolve" })
   map("n", "<leader>mq", function() M.quickfix("unposted") end, { desc = "Review: list sends to post" })
   map("n", "<leader>mi", M.status, { desc = "Review: status" })
   map("n", "<leader>ms", M.sync, { desc = "Review: re-place threads (sync)" })
