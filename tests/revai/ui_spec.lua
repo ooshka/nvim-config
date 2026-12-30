@@ -228,6 +228,63 @@ describe("revai client", function()
     end)
   end)
 
+  describe("requesting a draft comment", function()
+    local request = "That sounds good. Please draft a comment to that effect."
+
+    local function bodies(id)
+      return vim.tbl_map(function(m) return m.body end, cli({ "show", id }).messages)
+    end
+
+    local function preview_line(line)
+      vim.cmd("edit")
+      vim.api.nvim_win_set_cursor(0, { line, 0 })
+      revai.preview()
+    end
+
+    it_cli("asks once from the preview, leaving it open", function()
+      local id = cli({ "new", "--as", "agent", "--path", "a.txt", "--lines", "5" }, "A finding.").id
+      preview_line(5)
+      revai.request_draft()
+      local last = cli({ "show", id }).messages[2]
+      assert.same({ "comment", "dev", request }, { last.kind, last.author, last.body })
+      assert.equals(2, #vim.api.nvim_list_wins())
+      revai.request_draft()
+      assert.matches("not the agent's", notes[#notes].msg, 1, true)
+      assert.same({ "A finding.", request }, bodies(id))
+    end)
+
+    it_cli("asks from the thread window and closes it, keeping the draft", function()
+      local id = cli({ "new", "--as", "agent", "--path", "a.txt", "--lines", "5" }, "A finding.").id
+      compose(5, "half a thought")
+      revai.request_draft()
+      assert.is_nil(revai.current_view())
+      assert.same({ "A finding.", request }, bodies(id))
+      vim.api.nvim_set_current_win(file_win)
+      vim.api.nvim_win_set_cursor(0, { 5, 0 })
+      revai.open_thread()
+      vim.cmd("stopinsert")
+      assert.same({ "half a thought" }, vim.api.nvim_buf_get_lines(0, 0, -1, false))
+    end)
+
+    it_cli("does not agree to a message that is not on show yet", function()
+      local id = cli({ "new", "--as", "agent", "--path", "a.txt", "--lines", "5" }, "seen").id
+      preview_line(5)
+      cli({ "reply", id, "--as", "agent" }, "unseen")
+      revai.request_draft()
+      assert.matches("read it first", notes[#notes].msg, 1, true)
+      assert.same({ "seen", "unseen" }, bodies(id))
+    end)
+
+    it_cli("refuses a send of the agent's text", function()
+      local id = cli({ "new", "--as", "agent", "--path", "a.txt", "--lines", "5" }, "Polished.").id
+      preview_line(5)
+      revai.queue()
+      revai.request_draft()
+      assert.matches("not the agent's", notes[#notes].msg, 1, true)
+      assert.same({ "Polished.", "Polished." }, bodies(id))
+    end)
+  end)
+
   describe("un-queueing", function()
     it_cli("takes a queued copy back from the preview, leaving it open", function()
       local id = cli({ "new", "--as", "agent", "--path", "a.txt", "--lines", "5" }, "Polished.").id

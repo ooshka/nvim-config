@@ -11,7 +11,8 @@
 -- survives a restart. A message of `!` or `! <text>`
 -- is a send, queued until `revai post` publishes the review's sends together
 -- (`M.post`). `M.queue` sends `!` for the thread on show, and `M.unqueue` takes
--- its latest unposted send back.
+-- its latest unposted send back. `M.request_draft` asks the agent to turn its
+-- last message into a comment that `M.queue` can send.
 --
 -- The thread list is cached per repository and reloaded when the review's
 -- threads directory changes, so replies written by the agent appear without
@@ -873,52 +874,72 @@ function M.sync()
   refresh_views(root)
 end
 
--- Queues the last message of thread `id` for the PR, as a reply of `!` does.
--- Only a message already shown is queued, so a reply that has just arrived is
--- never sent unread. Returns whether it was queued.
-local function queue_last(root, id)
+-- Replies `text` as the developer to thread `id`, unless `refuse(last)` gives a
+-- reason not to or its last message has not been shown yet, so nothing is
+-- answered unread. `failed` and `done` word the outcome. Returns whether it
+-- replied.
+local function reply_to_last(root, id, text, refuse, failed, done)
   local full, err = cli(root, { "show", id })
   if not full then
     report(err)
     return false
   end
   local last = full.messages[#full.messages]
-  local refusal
-  if last.kind == "send" then
-    refusal = "the last message is already " .. last.send.state
-  elseif vim.startswith(last.author, "remote:") then
-    refusal = "the last message is already on the PR"
-  elseif last.id ~= shown[id] then
+  local refusal = refuse(last)
+  if not refusal and last.id ~= shown[id] then
     refusal = "a new message has arrived; read it first"
   end
   if refusal then
-    vim.notify("Not queued: " .. refusal, vim.log.levels.WARN)
+    vim.notify(failed .. ": " .. refusal, vim.log.levels.WARN)
     return false
   end
-  local message, rerr = cli(root, { "reply", id, "--as", "dev" }, { stdin = "!" })
+  local message, rerr = cli(root, { "reply", id, "--as", "dev" }, { stdin = text })
   if not message then
     report(rerr)
     return false
   end
   reload(root)
   refresh_views(root)
-  vim.notify("Queued for the PR")
+  vim.notify(done)
   return true
 end
 
--- Queues the last message of the thread on show. The thread window closes,
--- keeping any draft; the preview stays, showing the new state.
-function M.queue()
+-- Runs `reply(root, id)` for the thread on show. The thread window closes once
+-- it replied, keeping any draft; the preview stays, showing the new state.
+local function reply_to_shown(reply, failed, hint, prompt)
   if view then
-    if not view.id then return vim.notify("Not queued: the thread has no messages yet", vim.log.levels.WARN) end
-    if queue_last(view.root, view.id) then close_view() end
+    if not view.id then return vim.notify(failed .. ": the thread has no messages yet", vim.log.levels.WARN) end
+    if reply(view.root, view.id) then close_view() end
     return
   end
-  if not (preview.win and vim.api.nvim_win_is_valid(preview.win)) then
-    return vim.notify("Open or preview a review thread to queue its last message")
-  end
+  if not (preview.win and vim.api.nvim_win_is_valid(preview.win)) then return vim.notify(hint) end
   local root = preview.root
-  pick(root, summaries_of(root, preview.ids), "Queue the last message of", function(t) queue_last(root, t.id) end)
+  pick(root, summaries_of(root, preview.ids), prompt, function(t) reply(root, t.id) end)
+end
+
+-- Queues the last message of the thread on show for the PR, as a reply of `!`
+-- does.
+function M.queue()
+  reply_to_shown(function(root, id)
+    return reply_to_last(root, id, "!", function(last)
+      if last.kind == "send" then return "the last message is already " .. last.send.state end
+      if vim.startswith(last.author, "remote:") then return "the last message is already on the PR" end
+    end, "Not queued", "Queued for the PR")
+  end, "Not queued", "Open or preview a review thread to queue its last message", "Queue the last message of")
+end
+
+local DRAFT_REQUEST = "That sounds good. Please draft a comment to that effect."
+
+-- Agrees with the agent's last message in the thread on show and asks for it as
+-- a comment for the PR. The thread then waits on the agent, which runs only
+-- when asked.
+function M.request_draft()
+  reply_to_shown(function(root, id)
+    return reply_to_last(root, id, DRAFT_REQUEST, function(last)
+      if last.kind == "send" or last.author ~= "agent" then return "the last message is not the agent's" end
+    end, "No draft requested", "Draft requested; waiting on the agent")
+  end, "No draft requested", "Open or preview a review thread to request a draft comment",
+    "Request a draft comment in")
 end
 
 -- Takes back the latest unposted send of the thread on show, leaving its window
@@ -1006,6 +1027,7 @@ function M.setup()
   map("n", "<leader>mo", M.open_thread, { desc = "Review: open thread" })
   map("n", "<leader>mk", M.preview, { desc = "Review: preview thread" })
   map("n", "<leader>my", M.queue, { desc = "Review: queue the shown thread's last message for the PR" })
+  map("n", "<leader>mt", M.request_draft, { desc = "Review: ask the agent to turn its last message into a comment" })
   map("n", "<leader>mY", M.unqueue, { desc = "Review: un-queue the shown thread's last unposted send" })
   map("x", "<leader>mc", M.thread_range, { desc = "Review: start thread on selection" })
   map("n", "<leader>md", M.resolve, { desc = "Review: resolve thread" })
